@@ -75,17 +75,16 @@ export default function App() {
     setPendingPrompt(subject ? `帮我出一道${subject}的题` : '帮我出一道题');
   }, []);
 
-  // 练习页组卷：redo = 错题重练（可按学科/单题），drill = 题库随机抽题
+  // 练习页组卷：只有错题重练一种来源（可按学科/单题）
   const loadRun = useCallback(
     async (source = {}) => {
-      const isDrill = source.kind === 'drill';
       const subject = source.subject || '';
-      const single = !isDrill && (source.quizIds || []).length === 1;
+      const single = (source.quizIds || []).length === 1;
       runSeq.current += 1;
       setRun({
         gen: runSeq.current,
-        title: isDrill ? '随机练习' : single ? '重练这道题' : '重练错题',
-        subtitle: subject || (isDrill ? '题库随机抽题' : ''),
+        title: single ? '重练这道题' : '重练错题',
+        subtitle: subject,
         quizzes: [],
         error: '',
         source,
@@ -93,13 +92,11 @@ export default function App() {
       setRunLoading(true);
       setView('run');
       try {
-        const data = isDrill
-          ? await api.practiceDrill(token, { count: source.count || 5, subject })
-          : await api.redoPractice(token, {
-              quizIds: source.quizIds,
-              subject,
-              limit: source.limit || 10,
-            });
+        const data = await api.redoPractice(token, {
+          quizIds: source.quizIds,
+          subject,
+          limit: source.limit || 10,
+        });
         setRun((prev) => ({ ...(prev || {}), quizzes: data.quizzes || [] }));
       } catch (e) {
         setRun((prev) => ({ ...(prev || {}), quizzes: [], error: e.message || '组卷失败' }));
@@ -164,7 +161,6 @@ export default function App() {
             token={token}
             onBack={backToChat}
             onRedo={(payload) => loadRun({ ...payload })}
-            onDrill={(count = 5) => loadRun({ kind: 'drill', count })}
             onAskPractice={(subject) => askPractice(subject)}
           />
         </div>
@@ -183,9 +179,6 @@ export default function App() {
             onBack={() => setView('practice')}
             onExit={backToChat}
             onAgain={() => loadRun(run.source)}
-            onStartDrill={() =>
-              loadRun({ kind: 'drill', count: 5, subject: run.source?.subject })
-            }
           />
         </div>
       )}

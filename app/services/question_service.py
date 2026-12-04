@@ -14,7 +14,6 @@
 
 import json
 import logging
-import random
 import re
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
@@ -105,8 +104,9 @@ class QuestionService:
             self._collection = None
         # 工具事件钩子（流式用）：hook(tool_name, phase)
         self._tool_hook: Optional[Callable[[str, str], None]] = None
-        # 本轮已推送的题卡（present_quiz 写入，AgentService 读取后清空）
-        self._quiz: Optional[Dict[str, Any]] = None
+        # 本轮待推送的题卡（present_quiz 每次追加一道，AgentService 逐条取走）
+        # 同一轮多道题在前端会合并成「一组多题答题卡」，用户答完一次性提交。
+        self._pending: List[Dict[str, Any]] = []
         # 最近一次检索到的题（含答案）：模型转手交给 present_quiz 时据此回填标准答案，
         # 这样练习中心能自动判对错，而不依赖模型"记得"把答案传进来
         self._recent: List[Dict[str, Any]] = []
@@ -125,13 +125,18 @@ class QuestionService:
 
     def begin_round(self) -> None:
         """每轮对话开始前清空待推送题卡。"""
-        self._quiz = None
+        self._pending = []
 
     def pop_quiz(self) -> Optional[Dict[str, Any]]:
-        """取出并清空本轮待推送的题卡（SSE quiz 事件 / 非流式 meta 用）。"""
-        quiz = self._quiz
-        self._quiz = None
-        return quiz
+        """取出最早一道待推送的题卡（流式模式边出边推，不影响同轮后面的题）。"""
+        if not self._pending:
+            return None
+        return self._pending.pop(0)
+
+    def pop_quizzes(self) -> List[Dict[str, Any]]:
+        """取出并清空本轮全部待推送题卡（非流式响应一次带回）。"""
+        pending, self._pending = self._pending, []
+        return pending
 
     # ---- 白名单能力 ----
     def search(
@@ -191,67 +196,6 @@ class QuestionService:
         finally:
             self._emit_tool("search_questions", "end")
 
-    def sample_questions(
-        self, limit: int = 5, subject: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
-        """随机抽题（练习中心组卷用），**不走向量检索**。
-
-        直接按随机 offset 从集合取元数据，因此不依赖 embedding 端点——
-        向量服务挂了也能出题，只是无法按语义相关性挑题。
-        """
-        if self._collection is None:
-            return []
-        capped = _clamp(limit, 1, 20, 5)
-        try:
-            total = int(self._collection.count())
-        except Exception:
-            return []
-        if total <= 0:
-            return []
-        # 逐题随机取：题库按学科成块存放，一次性连续 offset 会抽到同一学科，
-        # 分散取样能让一组题覆盖多个学科（最多尝试 4 倍次数，避免死循环）。
-        questions: List[Dict[str, Any]] = []
-        seen_ids: set = set()
-        seen_stems: set = set()
-        attempts = 0
-        while len(questions) < capped and attempts < capped * 6:
-            attempts += 1
-            kwargs: Dict[str, Any] = {"limit": 1, "include": ["metadatas"]}
-            kwargs["offset"] = random.randrange(0, total)
-            if subject:
-                kwargs["where"] = {"subject": subject}
-            try:
-                result = self._collection.get(**kwargs)
-            except Exception as exc:  # 集合损坏 / where 非法 → 空结果，不抛给接口
-                logger.warning("题库随机抽题失败（%s）：%s", type(exc).__name__, exc)
-                return questions
-            ids = result.get("ids") or []
-            metas = result.get("metadatas") or []
-            if not ids or not metas:
-                continue
-            qid, meta = ids[0], metas[0] or {}
-            if qid in seen_ids:
-                continue
-            options = json.loads(meta.get("options") or "[]")
-            stem = meta.get("stem") or ""
-            if len(options) < 2 or not stem or stem[:80] in seen_stems:
-                continue  # 选择题才有得练；同一题只取一次
-            seen_ids.add(qid)
-            seen_stems.add(stem[:80])
-            questions.append(
-                {
-                    "question_id": qid,
-                    "subject": meta.get("subject", ""),
-                    "file": meta.get("file", ""),
-                    "stem": stem,
-                    "options": options,
-                    "answer": meta.get("answer", ""),
-                    "analysis": meta.get("analysis", ""),
-                    "score": None,
-                }
-            )
-        return questions
-
     def _remember(self, questions: List[Dict[str, Any]]) -> None:
         """缓存本次检索结果，供 present_quiz 回填标准答案（答案不出这个服务）。"""
         self._recent = [
@@ -287,27 +231,37 @@ class QuestionService:
         source: str = "",
         answer: str = "",
     ) -> Dict[str, Any]:
-        """把一道题推送给前端展示（答案不下发，用户作答后由你判题讲解）。
+        """把一道题加入本轮待推送队列（答案不下发，用户作答后由你判题讲解）。
 
         有选项即单选题（用户点选提交），无选项即问答题（用户文字作答）。
+        同一轮可以多次调用：所有题会合并成一张「多题答题卡」，用户答完一次性提交。
         标准答案用于练习中心自动判题：优先用显式传入的 `answer`，
         其次按题干在最近一次检索结果里回填；都没有则记为"未判定"。
         """
         self._emit_tool("present_quiz", "start")
         try:
             cleaned = [str(o).strip() for o in (options or []) if str(o).strip()][:8]
-            self._quiz = {
-                "kind": "choice" if cleaned else "open",
-                "stem": (stem or "").strip(),
-                "options": cleaned,
-                "subject": (subject or "").strip(),
-                "source": (source or "").strip() or "self",
-                "answer": (answer or "").strip() or self._match_answer(stem),
-            }
+            self._pending.append(
+                {
+                    "kind": "choice" if cleaned else "open",
+                    "stem": (stem or "").strip(),
+                    "options": cleaned,
+                    "subject": (subject or "").strip(),
+                    "source": (source or "").strip() or "self",
+                    "answer": (answer or "").strip() or self._match_answer(stem),
+                }
+            )
+            total = len(self._pending)
             return {
                 "displayed": True,
-                "note": "题卡已展示给用户。请用一两句话过渡并结束本轮回答，"
-                "不要自己公布答案；等用户作答后再判对错并讲解。",
+                "group_size": total,
+                "note": (
+                    f"这是本轮第 {total} 道题，已并入同一张多题答题卡。"
+                    if total > 1
+                    else "题卡已展示给用户。"
+                )
+                + "请用一两句话过渡并结束本轮回答，不要自己公布答案；"
+                "等用户提交作答后再逐题判对错并讲解。",
             }
         finally:
             self._emit_tool("present_quiz", "end")

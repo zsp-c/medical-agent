@@ -15,7 +15,6 @@ export default function PracticeRun({
   onBack,
   onExit,
   onAgain,
-  onStartDrill,
   againLabel = '再来一组',
 }) {
   const [answers, setAnswers] = useState({});
@@ -109,19 +108,14 @@ export default function PracticeRun({
             <div className="empty-state">
               <div className="t">这里暂时没有可练的题</div>
               <div className="d">
-                {title.includes('错题')
-                  ? '你还没有答错的题。可以先从题库随机练一组，或回对话让 AI 按知识点出题。'
-                  : '题库暂时取不到题目，可能是题库未导入。可以回对话让 AI 按知识点出题。'}
+                你还没有答错的题。回对话让 AI 按知识点出题，答错的题会自动进入错题重练。
               </div>
               <div className="btns">
-                <button
-                  className="btn-primary"
-                  onClick={onStartDrill || onAgain}
-                >
-                  {onStartDrill ? '随机练 5 题' : againLabel}
-                </button>
-                <button className="btn-line" onClick={onExit || onBack}>
+                <button className="btn-primary" onClick={onExit || onBack}>
                   返回对话
+                </button>
+                <button className="btn-line" onClick={onBack}>
+                  返回统计
                 </button>
               </div>
             </div>

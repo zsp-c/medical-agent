@@ -19,7 +19,6 @@
 - GET    /api/practice/stats                  练习中心统计（KPI/趋势/学科/薄弱点）
 - GET    /api/practice/records                最近作答记录
 - POST   /api/practice/redo                   错题重练：复制成一组新题卡（一次多题）
-- POST   /api/practice/drill                  随机组卷：题库抽题，不走向量检索
 - GET    /api/entities/{entity_key}           实体详情
 - GET    /api/entities/{entity_key}/relations 一跳关系 + 关系类型分布
 - GET    /api/entities/{entity_key}/subgraph  局部子图
@@ -394,44 +393,6 @@ def redo_practice(
     }
 
 
-class PracticeDrillBody(BaseModel):
-    """随机组卷：从题库按 offset 随机抽选择题，不走向量检索。"""
-
-    count: int = Field(default=5, ge=1, le=10)
-    subject: Optional[str] = Field(default=None, max_length=64)
-
-
-@router.post("/practice/drill")
-def practice_drill(
-    body: PracticeDrillBody, user: CurrentUser, request: Request
-) -> Dict[str, Any]:
-    """随机抽一组题并登记成题卡（不依赖 embedding，向量服务挂了也能练）。"""
-    pool = _pool(request)
-    questions = pool.question_service().sample_questions(body.count, body.subject)
-    quizzes = []
-    for q in questions:
-        quizzes.append(
-            pool.practice_service().register_quiz(
-                user,
-                "",
-                {
-                    "kind": "choice",
-                    "stem": q.get("stem", ""),
-                    "options": q.get("options") or [],
-                    "subject": q.get("subject", ""),
-                    "source": "question_bank",
-                    "answer": q.get("answer", ""),
-                },
-            )
-        )
-    return {
-        "quizzes": quizzes,
-        "count": len(quizzes),
-        "empty": not quizzes,
-        "degraded": not questions,
-    }
-
-
 @router.get("/entities/{entity_key}")
 def entity_details(entity_key: str, user: CurrentUser, request: Request) -> Dict[str, Any]:
     """实体详情。found=false 表示键不存在（200 直通，保持 schema 一致）。"""
@@ -518,26 +479,31 @@ def session_messages(
 ) -> Dict[str, Any]:
     """会话历史消息（时间正序，取最近 limit 条）。
 
-    题卡随消息归档在 `meta.quiz` 里；这里按 quiz_id 回填作答状态
-    （chosen / correct / answer），刷新页面后仍能看到判题结果与锁定态。
+    题卡随消息归档在 `meta.quiz` 里（一组多题：`{"quizzes": [...]}`）；这里按 quiz_id
+    回填作答状态（chosen / correct / answer），刷新页面后仍能看到判题结果与锁定态。
+    兼容旧消息的单题结构（`meta.quiz.quiz_id`）。
     """
     store = _pool(request).conversation_store()
     _owned_session(store, session_id, user)
     messages = store.load_recent(session_id, limit)
     items = [m.model_dump() for m in messages]
+
+    def _cards(message: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """一条消息里的题卡列表：新结构取 quizzes 数组，旧结构当作单题。"""
+        quiz = message["meta"].get("quiz") if isinstance(message.get("meta"), dict) else None
+        if not isinstance(quiz, dict):
+            return []
+        if isinstance(quiz.get("quizzes"), list):
+            return [q for q in quiz["quizzes"] if isinstance(q, dict)]
+        return [quiz]
+
     practice = _pool(request).practice_service()
-    quiz_ids = [
-        m["meta"]["quiz"]["quiz_id"]
-        for m in items
-        if isinstance(m.get("meta"), dict)
-        and isinstance(m["meta"].get("quiz"), dict)
-        and m["meta"]["quiz"].get("quiz_id")
-    ]
+    quiz_ids = [card["quiz_id"] for m in items for card in _cards(m) if card.get("quiz_id")]
     status = practice.lookup_answers(user, quiz_ids)
     for item in items:
-        quiz = item["meta"].get("quiz") if isinstance(item.get("meta"), dict) else None
-        if isinstance(quiz, dict) and quiz.get("quiz_id") in status:
-            quiz.update(status[quiz["quiz_id"]])
+        for card in _cards(item):
+            if card.get("quiz_id") in status:
+                card.update(status[card["quiz_id"]])
     return {"session_id": session_id, "messages": items}
 
 

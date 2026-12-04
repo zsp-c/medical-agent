@@ -13,7 +13,7 @@ React 前端（`frontend/`，见"启动前端"节）。
 | 对话推理 | openjiuwen `ReActAgent`（provider 固定 `openai`，走 OpenAI 兼容协议） |
 | 图谱检索 | 5 个**白名单工具**（搜索实体 / 实体详情 / 一跳关系 / 最短路径 / 子图），Cypher 由服务层参数化生成，**模型永远不能自由拼查询**；已导入 OpenCMKG 全量（**60,689 中文实体 / 354,752 关系**） |
 | 题库检索 | 2 个题库工具（语义检索真题 / 互动题卡出题）：Chroma `question_bank` 集合 + 本地 TEI bge-m3 嵌入，**39,307 题 / 346 学科**（含答案解析，全局共享无用户隔离） |
-| 互动题卡 | `present_quiz` 工具推送单选题卡（SSE `quiz` 事件）；**题库真题的答案留在服务端**，前端拿到的题卡只有 `quiz_id` + 题干 + 选项，提交后由 `POST /api/practice/submit` 判题，答案与讲解再由模型在下一轮给出 |
+| 互动题卡 | `present_quiz` 工具推送单选题卡（SSE `quiz` 事件）；**同一轮可连出多道题**，前端合并成一张多题答题卡，答完一次性提交。**题库真题的答案留在服务端**，前端拿到的题卡只有 `quiz_id` + 题干 + 选项，提交后由 `POST /api/practice/submit` 逐题判题，答案与讲解再由模型在下一轮给出 |
 | 练习中心 | 题卡登记 + 作答记录（SQLite `quiz_card` / `practice_record`），按用户聚合 8 周正确率趋势、学科正确率、薄弱学科、连续练习天数与最近记录（`GET /api/practice/stats`）；**错题重练**把错题复制成新题卡（`POST /api/practice/redo`），练习页可一次作答多题、逐题判分 |
 | 短期上下文 | openjiuwen `ContextEngine`（按 `session_id` 维护最近 N 轮）+ 本地消息归档 |
 | 长期记忆 | openjiuwen 内置 `openjiuwen.core.memory` 引擎 + SQLite + Chroma 向量库，按 `user_id` + `scope_id` 隔离，跨会话召回 |
@@ -78,7 +78,7 @@ frontend/                        React 前端（Vite 构建，对应原型十屏
 │   ├── FilesPanel.jsx          P08 附件上传与解析（拖拽区 + 文件状态）
 │   ├── GraphView.jsx           P07 实体详情 + 一跳关系 + 内联子图
 │   ├── PracticeView.jsx        P10 练习中心（KPI / 趋势 / 学科正确率 / 薄弱点）
-│   ├── PracticeRun.jsx         P11 练习页：一次多题（错题重练 / 随机组卷，逐题判分）
+│   ├── PracticeRun.jsx         P11 练习页：错题重练（一次多题，逐题判分）
 │   ├── SettingsView.jsx        P09 BYOK 模型设置 + 账号 + 长期记忆
 │   └── Icons.jsx               内联 SVG 图标集
 
@@ -142,7 +142,7 @@ data/question_bank/             医学题库 JSON（7,902 文件 / 346 学科）
   `GET /api/sessions`、`GET /api/sessions/{id}/messages`、`DELETE /api/sessions/{id}`、
   `POST /api/practice/submit`、`GET /api/practice/stats?days=30`、
   `GET /api/practice/records?limit=20`、`POST /api/practice/redo`（错题重练·一次多题）、
-  `POST /api/practice/drill`（随机组卷）、`GET/POST /api/files`、`DELETE /api/files/{id}`、
+  `GET/POST /api/files`、`DELETE /api/files/{id}`、
   `GET /api/health`。完整契约（错误码 / SSE 字段 / 联调检查单）见 [接口文档.md](接口文档.md)。
 - 服务端环境变量（`SERVER_HOST` / `SERVER_PORT` / `JWT_SECRET` / `CORS_ORIGINS` 等）也写在 `.env` 里，
   模板见 [.env.example](.env.example)。
@@ -161,10 +161,9 @@ npm run build      # 生产构建到 frontend/dist（由同源反代或静态服
 - 页面（对应原型 `prototype/` 十屏，外加一屏练习页）：P01 登录/注册 · P02 工作台 · P03 流式检索过程 ·
   P04 带证据的回答 · P05 题卡作答 · P06 判题与讲解 · P07 图谱实体详情 + 子图 ·
   P08 附件上传解析 · P09 BYOK 设置 · P10 练习中心 · P11 练习页（一次多题）。
-- 练习中心的三条入口，都不再"发一句话让 AI 重新出一道"：
+- 练习中心的两条入口，都不再"发一句话让 AI 重新出一道"：
   - **重练错题**：`POST /api/practice/redo` 把答错过的题**复制成一组新题卡**（新 `quiz_id`，
     答案仍留在服务端），一次最多 10 题，同屏作答、逐题判分，全部答完给出本组正确率；
-  - **随机 5 题**：`POST /api/practice/drill` 直接从 Chroma 按随机 offset 抽题，不走向量检索；
   - **让 AI 出新题**：仍走对话（`present_quiz`），适合按知识点讲一道新题。
   - 薄弱学科行的「重练」按学科取错题，最近记录行的「重练」只重练那一道。
 - 深链：`/?view=practice` 练习中心、`/?view=settings` 设置、
@@ -395,7 +394,7 @@ await pool.close()                               # 进程退出前必须调用
 ```python
 async for event in pool.handle_chat_stream(req):   # 同样的 ChatRequest
     # event: {"event": "tool_call"|"tool_result", "name": ...}
-    #        {"event": "quiz", "stem"/"options"/...} # present_quiz 推送的互动题卡（无答案）
+    #        {"event": "quiz", "quiz_id"/"stem"/...}  # 互动题卡（无答案）；同轮多题会推多次
     #        {"event": "delta", "text": ...}        # 回答增量，按序拼接即完整回答
     #        {"event": "done", "response": {...}}    # 完整 ChatResponse，连接收尾
     ...                                             # 每个 dict 序列化为 event:/data: 两行即可

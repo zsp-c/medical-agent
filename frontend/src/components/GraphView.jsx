@@ -33,6 +33,46 @@ function layout(nodes) {
   });
 }
 
+// 关系标签的字宽估算：中文按 9.2px、西文按 5.2px（fontSize 9 时）
+function labelWidth(text) {
+  let w = 0;
+  for (const ch of text || '') w += /[\x00-\xff]/.test(ch) ? 5.2 : 9.2;
+  return w;
+}
+
+// 标签避让：从中心向外 56% 处落点，与已有标签或节点圆冲突就跳过该标签
+function placeLabels(lines, posMap, center) {
+  const nodes = [{ x: center.x, y: center.y, r: 40 }];
+  for (const key of Object.keys(posMap)) {
+    if (key === center.key) continue;
+    nodes.push({ x: posMap[key].x, y: posMap[key].y, r: 30 });
+  }
+
+  const boxes = [];
+  const placed = [];
+  for (const edge of lines) {
+    const a = posMap[edge.from];
+    const b = posMap[edge.to];
+    if (!a || !b) continue;
+    const x = a.x + (b.x - a.x) * 0.56;
+    const y = a.y + (b.y - a.y) * 0.56 - 4;
+    const w = labelWidth(edge.label);
+    const half = w / 2 + 3;
+
+    const hitsNode = nodes.some(
+      (n) => Math.abs(n.x - x) < n.r + half && Math.abs(n.y - y) < n.r + 10
+    );
+    const hitsLabel = boxes.some(
+      (bx) => Math.abs(bx.x - x) < bx.half + half && Math.abs(bx.y - y) < 12
+    );
+    if (hitsNode || hitsLabel) continue;
+
+    boxes.push({ x, y, half });
+    placed.push({ ...edge, x, y });
+  }
+  return placed;
+}
+
 function GraphCanvas({ center, neighbors, edges, onOpenGraph }) {
   const placed = useMemo(() => layout(neighbors), [neighbors]);
   const posMap = useMemo(() => {
@@ -41,9 +81,16 @@ function GraphCanvas({ center, neighbors, edges, onOpenGraph }) {
     return m;
   }, [center.key, placed]);
 
-  const lines = edges
-    .filter((e) => posMap[e.from] && posMap[e.to])
-    .slice(0, 40);
+  const lines = useMemo(
+    () => edges.filter((e) => posMap[e.from] && posMap[e.to]).slice(0, 40),
+    [edges, posMap]
+  );
+
+  const labels = useMemo(
+    () => placeLabels(lines.slice(0, 12), posMap, { key: center.key, x: CX, y: CY }),
+    [lines, posMap, center.key]
+  );
+  const skipped = lines.slice(0, 12).length - labels.length;
 
   return (
     <div className="graphbox">
@@ -61,30 +108,38 @@ function GraphCanvas({ center, neighbors, edges, onOpenGraph }) {
         </g>
 
         <g fontFamily="Inter, PingFang SC, sans-serif" fontSize="10.5">
-          {lines.slice(0, 8).map((e, i) => {
-            const a = posMap[e.from];
-            const b = posMap[e.to];
-            return (
-              <text
-                key={`l${i}`}
-                x={(a.x + b.x) / 2}
-                y={(a.y + b.y) / 2 - 3}
-                fill="#8A99A8"
-                fontSize="9"
-                textAnchor="middle"
-              >
-                {e.label}
-              </text>
-            );
-          })}
+          {/* 标签先画，节点覆盖其上；白色描边让压在连线上的文字也能读清 */}
+          {labels.map((e, i) => (
+            <text
+              key={`l${i}`}
+              x={e.x}
+              y={e.y}
+              fill="#7C8B9A"
+              fontSize="9"
+              textAnchor="middle"
+              stroke="#fff"
+              strokeWidth="3"
+              paintOrder="stroke"
+            >
+              {e.label}
+            </text>
+          ))}
 
           {placed.map((p) => {
             const c = typeColor(p.type);
+            const long = p.name.length > 4;
+            const text = long ? `${p.name.slice(0, 4)}…` : p.name;
             return (
               <g key={p.key} className="graph-node" onClick={() => onOpenGraph(p.key)}>
                 <circle cx={p.x} cy={p.y} r={p.r} fill={c.bg} stroke={c.bd} />
-                <text x={p.x} y={p.y + 4} fill={c.fg} textAnchor="middle" fontSize="10.5">
-                  {p.name.length > 5 ? `${p.name.slice(0, 5)}…` : p.name}
+                <text
+                  x={p.x}
+                  y={p.y + 4}
+                  fill={c.fg}
+                  textAnchor="middle"
+                  fontSize={long ? 9.5 : 10.5}
+                >
+                  {text}
                 </text>
               </g>
             );
@@ -98,7 +153,10 @@ function GraphCanvas({ center, neighbors, edges, onOpenGraph }) {
           </g>
         </g>
       </svg>
-      <div className="legend-tip">节点按实体类型着色 · 边按关系类型标注 · 点击邻居跳转</div>
+      <div className="legend-tip">
+        节点按实体类型着色 · 边按关系类型标注 · 点击邻居跳转
+        {skipped > 0 ? ` · ${skipped} 条关系标签因空间不足未标注（可在右侧「关系」页签查看）` : ''}
+      </div>
     </div>
   );
 }

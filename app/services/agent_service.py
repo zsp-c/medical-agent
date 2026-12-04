@@ -90,7 +90,7 @@ class AgentService:
         return self._files.load_texts(req.user_id, req.attachments)
 
     def _publish_quiz(self, req: ChatRequest) -> Optional[Dict[str, Any]]:
-        """取出本轮题卡 → 登记到练习中心 → 返回**不含标准答案**的下发载荷。
+        """取出下一道题卡 → 登记到练习中心 → 返回**不含标准答案**的下发载荷。
 
         标准答案留在服务端（PracticeService），前端拿到的只有 `quiz_id`：
         提交作答时用它换判题结果，因此答案永远不会出现在网络响应或历史消息里。
@@ -100,6 +100,16 @@ class AgentService:
         quiz = self._questions.pop_quiz()
         if not quiz:
             return None
+        return self._register_quiz(req, quiz)
+
+    def _publish_quizzes(self, req: ChatRequest) -> List[Dict[str, Any]]:
+        """取出本轮剩余的全部题卡并逐道登记（非流式响应一次带回整组题）。"""
+        if self._questions is None:
+            return []
+        return [self._register_quiz(req, quiz) for quiz in self._questions.pop_quizzes()]
+
+    def _register_quiz(self, req: ChatRequest, quiz: Dict[str, Any]) -> Dict[str, Any]:
+        """登记一道题并返回下发载荷（无练习服务时退化为不带 quiz_id 的题卡）。"""
         if self._practice is not None:
             return self._practice.register_quiz(req.user_id, req.session_id, quiz)
         return {
@@ -113,17 +123,18 @@ class AgentService:
 
     @staticmethod
     def _archived_meta(
-        quiz: Optional[Dict[str, Any]],
+        quizzes: Sequence[Dict[str, Any]],
         evidence: Sequence[EntityBrief],
         meta: Dict[str, Any],
     ) -> Dict[str, Any]:
         """assistant 消息归档的附加信息：题卡 + 证据 + 本轮统计。
 
-        只放前端还原界面需要的字段；标准答案在 PracticeService，绝不进消息。
+        题卡统一存成 `{"quizzes": [...]}`（一组多题），只放前端还原界面需要的字段；
+        标准答案在 PracticeService，绝不进消息。
         """
         timing = meta.get("timing") or {}
         return {
-            "quiz": quiz,
+            "quiz": {"quizzes": list(quizzes)} if quizzes else None,
             "evidence": [item.model_dump() for item in evidence],
             "stats": {
                 "elapsed_ms": meta.get("elapsed_ms"),
@@ -208,7 +219,7 @@ class AgentService:
         evidence: List[EntityBrief] = self._graph.evidence
 
         # 5 写回消息（request_id 相同则幂等跳过）；题卡随消息归档，刷新后仍可回放
-        quiz = self._publish_quiz(req)
+        quizzes = self._publish_quizzes(req)
 
         # 6 沉淀长期记忆：排进后台任务，响应不再等它（失败只记日志，不回滚已写入的消息）
         # 只沉淀本轮新消息：记忆引擎内部自己有消息归档（gen_mem_with_history_msg_num），
@@ -245,12 +256,12 @@ class AgentService:
             req.query,
             answer,
             req.request_id,
-            assistant_meta=self._archived_meta(quiz, evidence, meta),
+            assistant_meta=self._archived_meta(quizzes, evidence, meta),
         )
         meta["messages_written"] = written
-        # 本轮若调用了 present_quiz，把题卡随响应带回（前端据此渲染互动题卡）
-        if quiz:
-            meta["quiz"] = quiz
+        # 本轮若调用了 present_quiz，把整组题卡随响应带回（前端据此渲染互动题卡）
+        if quizzes:
+            meta["quiz"] = {"quizzes": quizzes}
         return ChatResponse(
             answer=answer,
             request_id=req.request_id,
@@ -315,7 +326,7 @@ class AgentService:
             self._questions.set_tool_hook(tool_hook)
         task = asyncio.create_task(_pump())
         parts: List[str] = []
-        quiz: Optional[Dict[str, Any]] = None
+        quizzes: List[Dict[str, Any]] = []
         try:
             while True:
                 kind, payload = await queue.get()
@@ -333,7 +344,8 @@ class AgentService:
                     if name == "present_quiz" and phase == "end":
                         published = self._publish_quiz(req)
                         if published:
-                            quiz = published
+                            quizzes.append(published)
+                            # 同轮多题逐道下发，前端在一条消息里合并成多题答题卡
                             yield {"event": "quiz", **published}
                     continue
                 ctype = getattr(payload, "type", "")
@@ -377,11 +389,11 @@ class AgentService:
             req.query,
             answer,
             req.request_id,
-            assistant_meta=self._archived_meta(quiz, evidence, meta),
+            assistant_meta=self._archived_meta(quizzes, evidence, meta),
         )
         meta["messages_written"] = written
-        if quiz:
-            meta["quiz"] = quiz
+        if quizzes:
+            meta["quiz"] = {"quizzes": quizzes}
         yield {
             "event": "done",
             "response": ChatResponse(

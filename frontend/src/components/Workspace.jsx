@@ -77,10 +77,16 @@ export default function Workspace({
         const d = await api.messages(token, sid);
         setMessages(
           (d.messages || []).map((m) => {
+            // 题卡可能是一组（meta.quiz.quizzes），也兼容旧的单题结构
             const quiz = m.meta?.quiz;
+            const quizzes = Array.isArray(quiz?.quizzes)
+              ? quiz.quizzes
+              : quiz && (quiz.quiz_id || quiz.stem)
+              ? [quiz]
+              : [];
             const stats = m.meta?.stats;
             const evidence = m.meta?.evidence || [];
-            const hasState = quiz && (quiz.chosen || quiz.correct !== undefined);
+            const answered = quizzes.some((q) => q.chosen || q.correct !== undefined);
             return {
               id: newId(),
               role: m.role,
@@ -88,11 +94,8 @@ export default function Workspace({
               at: m.created_at,
               evidence,
               stats,
-              quiz,
-              quizLocked: Boolean(quiz && (quiz.chosen || quiz.correct !== undefined || hasState)),
-              quizChosen: quiz?.chosen || '',
-              quizCorrect: quiz?.correct ?? null,
-              quizAnswer: quiz?.answer || '',
+              quizzes,
+              quizLocked: answered,
               files: m.meta?.files || [],
             };
           })
@@ -202,7 +205,11 @@ export default function Workspace({
               return { steps };
             });
           } else if (event === 'quiz') {
-            patchAssistant(asstId, () => ({ quiz: data, quizLocked: false }));
+            // 同一轮可能连推多道题：追加到同一条消息，界面上合并成多题答题卡
+            patchAssistant(asstId, (m) => ({
+              quizzes: [...(m.quizzes || []), data],
+              quizLocked: false,
+            }));
           } else if (event === 'done') {
             const resp = data || {};
             const timing = resp.meta?.timing || {};
@@ -260,29 +267,38 @@ export default function Workspace({
   }, [pendingPrompt]);
 
   async function submitQuiz(msg, text, info) {
-    if (!msg.quiz) return;
-    let patch = { quizLocked: true, quizChosen: info?.chosen || '' };
-    if (msg.quiz.quiz_id) {
-      try {
-        const r = await api.submitPractice(token, msg.quiz.quiz_id, info?.chosen || text);
-        patch = {
-          quizLocked: true,
-          quizChosen: r.chosen || patch.quizChosen,
-          quizCorrect: r.correct,
-          quizAnswer: r.answer || '',
-        };
-      } catch (e) {
-        if (!handle401(e)) {
-          /* 判题失败不阻断讲解：题卡保持"已提交待讲解" */
+    const quizzes = msg.quizzes || [];
+    if (!quizzes.length) return;
+    const answers = info?.answers || [{ chosen: info?.chosen || '' }];
+
+    // 逐题登记判题（服务端比对答案），再一次性把整组作答交给模型讲解
+    const results = await Promise.all(
+      quizzes.map(async (q, i) => {
+        const a = answers[i] || {};
+        if (!q.quiz_id) return { ...q, chosen: a.chosen || '' };
+        try {
+          const r = await api.submitPractice(token, q.quiz_id, a.chosen || '');
+          return {
+            ...q,
+            chosen: r.chosen || a.chosen || '',
+            correct: r.correct,
+            answer: r.answer || '',
+          };
+        } catch (e) {
+          if (!handle401(e)) {
+            /* 判题失败不阻断讲解：题卡保持"已提交待讲解" */
+          }
+          return { ...q, chosen: a.chosen || '' };
         }
-      }
-    }
-    patchById(msg.id, patch);
+      })
+    );
+
+    patchById(msg.id, { quizzes: results, quizLocked: true });
     send(text);
   }
 
   function retryQuiz(msg) {
-    const subject = msg.quiz?.subject;
+    const subject = msg.quizzes?.[0]?.subject;
     send(subject ? `再帮我出一道${subject}的题` : '再帮我出一道题');
   }
 

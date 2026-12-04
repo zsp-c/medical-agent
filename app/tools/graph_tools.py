@@ -9,7 +9,7 @@
 """
 
 import json
-from typing import Any, List
+from typing import Any, List, Optional
 
 from openjiuwen.core.foundation.tool import LocalFunction, tool
 
@@ -116,13 +116,14 @@ def make_graph_tools(service: GraphQueryService) -> List[LocalFunction]:
     既白耗图查询也白耗一轮模型调用。这里按轮次缓存已执行过的参数组合，
     重复调用直接回一句"不要重复查询"，让模型立刻转向别的信息或直接作答。
     """
-    cache: dict = {"round_id": -1, "keys": set(), "count": 0}
+    cache: dict = {"round_id": -1, "keys": set(), "count": 0, "filtered": {}}
 
     def _is_duplicate(args_key: tuple) -> bool:
         if cache["round_id"] != service.round_id:
             cache["round_id"] = service.round_id
             cache["keys"] = set()
             cache["count"] = 0
+            cache["filtered"] = {}
         if args_key in cache["keys"]:
             return True
         cache["keys"].add(args_key)
@@ -199,15 +200,24 @@ def make_graph_tools(service: GraphQueryService) -> List[LocalFunction]:
 
     async def query_relations(
         entity_key: str,
+        relation_codes: Optional[List[str]] = None,
         relation_code: str = "",
         direction: str = "both",
         limit: int = 20,
     ) -> str:
         """查询某个实体的一跳关系（邻居实体与关系类型）。
 
+        一次可查多个关系类型：把要查的类型放进 relation_codes 数组
+        （如 ["disease_need_check", "disease_need_treatment"]），返回合并后的关系列表。
+        同一个实体的多个关系类型**必须一次查完**：先把要用的类型列全，再调用一次；
+        分多次调用同一实体属于违规操作，会被服务端拒绝。
+
         Args:
             entity_key: 实体唯一键，必须来自 search_entity 的返回结果。
-            relation_code: 可选，按关系类型过滤（留空只看类型分布与样例）。实际取值：
+            relation_codes: 可选，要查的关系类型数组（推荐）。问题同时涉及检查与治疗时
+                传 ["disease_need_check", "disease_need_treatment"]，一次拿回全部结果。
+            relation_code: 可选，单个关系类型（兼容写法，等价于 relation_codes 只放一个）。
+                留空且不传 relation_codes 时只看类型分布与样例。实际取值：
                 disease_has_symptom(疾病的症状表现) /
                 disease_acompany_disease(并发症/伴随疾病) /
                 disease_need_check(疾病需要做的检查) /
@@ -223,13 +233,14 @@ def make_graph_tools(service: GraphQueryService) -> List[LocalFunction]:
                 SameAs(同义实体链接)。
             direction: out=该实体作为起点的关系，in=作为终点的关系，both=两者都要（默认）。
                 注意图谱每条关系正反各存一行，方向不表示主体与客体。
-            limit: 返回条数，默认 20，最大 50。
+            limit: 每个关系类型返回条数，默认 20，最大 50。
 
         Returns:
             JSON 字符串：relation_counts 为该实体各关系类型的总条数（不受 limit 限制）；
             relation_code 留空时 edges 只含前 10 条样例（truncated=true），
             需要某类关系的完整列表请用 relation_code 精确查询；
-            过滤调用时 edges 为该类型的关系列表（relation/src/dst/dst_key/dst_type）。
+            过滤调用时 edges 为该类型的关系列表（relation/src/dst/dst_key/dst_type）；
+            传入多个类型时额外返回 relation_codes 表示本次覆盖的类型。
             truncated 为 true 时 edges 不是全集。
 
         回答时注意：
@@ -241,16 +252,73 @@ def make_graph_tools(service: GraphQueryService) -> List[LocalFunction]:
         - SameAs 是同义实体链接，department_belong_department 是科室层级，都不代表
           临床因果。任何关系记录的存在都不等于已证明因果或疗效。
         """
-        if _is_duplicate(("query_relations", entity_key, relation_code, direction, limit)):
+        codes: List[str] = []
+        for item in list(relation_codes or []) + [
+            c.strip() for c in (relation_code or "").replace("，", ",").split(",") if c.strip()
+        ]:
+            code = (item or "").strip()
+            if code and code not in codes:
+                codes.append(code)
+        if _is_duplicate(("query_relations", entity_key, tuple(codes), direction, limit)):
             return _duplicate_reply()
         if _budget_exhausted():
             return _budget_reply()
-        result = service.query_relations(entity_key, relation_code or None, direction, limit)
-        payload = _relations_payload(result, unfiltered=not relation_code)
+
+        # 同一实体一轮只允许一次「按类型查关系」：避免模型把多个类型拆成多次调用，
+        # 每次都白占一轮模型交互。第一次没查到时放行，便于换类型重试。
+        entity_seen = cache["filtered"]
+        if codes and entity_seen.get((entity_key, direction)):
+            return _dumps(
+                {
+                    "already_queried": True,
+                    "hint": "该实体的关系本轮已经查过，结果在上面的工具返回里。"
+                    "不要按类型重复查询；信息够就作答，缺的部分如实说明。",
+                }
+            )
+        if len(codes) > 1:
+            # 多类型合并成一次调用：省模型轮次，前端也只展示一步
+            merged = []
+            truncated = False
+            counts: dict = {}
+            # 内部逐类型查询不再各自发事件，整次调用在界面上只算一步
+            service.mute_hook()
+            service.emit_tool("query_relations", "start")
+            try:
+                for code in codes:
+                    result = service.query_relations(entity_key, code, direction, limit)
+                    merged.extend(result.edges)
+                    truncated = truncated or result.truncated
+                    counts.update(result.meta.get("relation_counts") or {})
+            finally:
+                service.emit_tool("query_relations", "end")
+                service.unmute_hook()
+            payload = {
+                "source": "query_relations",
+                "relation_codes": codes,
+                "truncated": truncated,
+                "edges": [_slim_edge(e) for e in merged],
+            }
+            if counts:
+                payload["relation_counts"] = counts
+            if merged:
+                entity_seen[(entity_key, direction)] = True
+            if not merged:
+                payload["hint"] = (
+                    f"该实体没有 {', '.join(codes)} 这些关系记录。"
+                    "不要重复查询同一组合，也不要换 direction 再试（方向无语义）；"
+                    "请改用其它 relation_code 或直接基于已有信息作答。"
+                )
+            return _dumps(payload)
+
+        code = codes[0] if codes else ""
+        result = service.query_relations(entity_key, code or None, direction, limit)
+        if code and result.edges:
+            entity_seen[(entity_key, direction)] = True
+        payload = _relations_payload(result, unfiltered=not code)
         if not result.edges:
             payload["hint"] = (
-                f"该实体没有 relation_code={relation_code} 的关系记录"
-                if relation_code
+                f"该实体没有 relation_code={code} 的关系记录"
+                if code
                 else "该实体没有查到关系记录"
             ) + "。不要重复查询同一组合，也不要换 direction 再试（方向无语义）；"
             "请改用其它 relation_code 或直接基于已有信息作答。"

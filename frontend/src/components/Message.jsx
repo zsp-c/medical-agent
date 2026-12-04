@@ -4,11 +4,24 @@ import { IconCopy, IconLayers, IconLike, IconRefresh, IconAlert } from './Icons'
 import { entityName, entityTypeOf, clockOf, typeLabel } from '../utils';
 
 function Steps({ steps, streaming }) {
+  // 连续同一种工具调用折成一行（右侧标 ×N）：模型可能分多次查同一实体的不同关系，
+  // 逐步罗列会让「重复检索」看起来比实际更严重。
+  const folded = [];
+  for (const s of steps) {
+    const prev = folded[folded.length - 1];
+    if (prev && prev.name === s.name && prev.status === s.status) {
+      prev.count += 1;
+    } else {
+      folded.push({ label: s.label, name: s.name, status: s.status, count: 1 });
+    }
+  }
+
   const items = [
     { label: '理解问题意图', state: 'done' },
-    ...steps.map((s) => ({
+    ...folded.map((s) => ({
       label: s.label,
       tool: s.name,
+      count: s.count,
       state: s.status === 'done' ? 'done' : 'now',
     })),
     {
@@ -23,6 +36,7 @@ function Steps({ steps, streaming }) {
           <span className="k">{it.state === 'done' ? '✓' : ''}</span>
           {it.label}
           {it.tool && <span className="tool">{it.tool}</span>}
+          {it.count > 1 && <span className="res">×{it.count}</span>}
           {it.state === 'now' && <span className="res">检索中…</span>}
         </div>
       ))}
@@ -143,14 +157,11 @@ export default function Message({
         </div>
       )}
 
-      {m.quiz && (
+      {m.quizzes?.length > 0 && (
         <div style={{ marginTop: 12 }}>
           <QuizCard
-            quiz={m.quiz}
+            quizzes={m.quizzes}
             locked={m.quizLocked}
-            chosen={m.quizChosen}
-            correct={m.quizCorrect}
-            answer={m.quizAnswer}
             disabled={streaming}
             onSubmit={(text, info) => onQuizSubmit(m, text, info)}
             onRetry={() => onQuizRetry(m)}

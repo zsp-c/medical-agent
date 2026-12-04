@@ -86,7 +86,7 @@ function TrendChart({ trend }) {
   );
 }
 
-export default function PracticeView({ token, onBack, onRedo, onDrill, onAskPractice }) {
+export default function PracticeView({ token, onBack, onRedo, onAskPractice }) {
   const [days, setDays] = useState(30);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -132,9 +132,6 @@ export default function PracticeView({ token, onBack, onRedo, onDrill, onAskPrac
             {r.label}
           </button>
         ))}
-        <button className="btn-line" style={{ height: 28 }} onClick={() => onDrill(5)}>
-          随机 5 题
-        </button>
         <button
           className="btn-primary"
           style={{ height: 28, fontSize: 11.5 }}
@@ -170,16 +167,10 @@ export default function PracticeView({ token, onBack, onRedo, onDrill, onAskPrac
             <div className="empty-state" style={{ marginBottom: 14 }}>
               <div className="t">还没有作答记录</div>
               <div className="d">
-                在对话里说「帮我出一道题」，或直接从题库随机练一组；作答后这里会记录正确率、连续练习天数与薄弱学科。
+                在对话里说「帮我出一道题」，出题并作答后，这里会记录正确率、连续练习天数与薄弱学科。
               </div>
               <div className="btns">
-                <button className="btn-primary" onClick={() => onDrill(5)}>
-                  随机练 5 题
-                </button>
-                <button className="btn-line" onClick={() => onRedo({})}>
-                  重练错题
-                </button>
-                <button className="btn-line" onClick={() => onAskPractice('')}>
+                <button className="btn-primary" onClick={() => onAskPractice('')}>
                   让 AI 出新题
                 </button>
                 <button className="btn-line" onClick={onBack}>

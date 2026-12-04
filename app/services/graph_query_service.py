@@ -134,13 +134,28 @@ class GraphQueryService:
         self._round_id: int = 0
         # 工具事件钩子（流式模式用）：hook(tool_name, phase)，phase ∈ {"start", "end"}
         self._tool_hook: Optional[Callable[[str, str], None]] = None
+        # 批量查询期间挂起钩子：一次工具调用的多个子查询只该在界面上出现一步
+        self._hook_muted: int = 0
 
     # ---- 工具事件钩子 ----
     def set_tool_hook(self, hook: Optional[Callable[[str, str], None]]) -> None:
         """设置/清除工具事件钩子。与证据收集器同为实例态，随 begin_round 的轮次使用。"""
         self._tool_hook = hook
 
+    def mute_hook(self) -> None:
+        """批量内部查询期间暂停钩子，避免一次工具调用在界面上显示成多步。"""
+        self._hook_muted += 1
+
+    def unmute_hook(self) -> None:
+        self._hook_muted = max(0, self._hook_muted - 1)
+
+    def emit_tool(self, name: str, phase: str) -> None:
+        """对外暴露的单次事件（批量查询时由工具层手动发一对 start/end）。"""
+        self._emit_tool(name, phase)
+
     def _emit_tool(self, name: str, phase: str) -> None:
+        if self._hook_muted:
+            return
         hook = self._tool_hook
         if hook is not None:
             try:

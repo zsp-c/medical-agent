@@ -1345,6 +1345,28 @@ select {
   margin-left: auto;
 }
 
+/* ---------- 一组多题：多张题卡拼成一张答题卡 ---------- */
+.quiz .qsrc {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--mute);
+  margin-left: 8px;
+  flex: none;
+}
+
+.quiz .qitem + .qitem {
+  border-top: 1px solid #edf4f6;
+}
+
+.quiz.deck .qf {
+  padding-top: 12px;
+  border-top: 1px solid #eef5f7;
+}
+
+.quiz.deck .qf .note {
+  margin-left: 8px;
+}
+
 .quiz-answer {
   width: 100%;
   border: 1px solid var(--line);
@@ -2464,5 +2486,211 @@ table.tb td .mini {
 @media (max-width: 860px) {
   .login .brandside {
     display: none;
+  }
+}
+
+/* ============================================================
+   动效层（只加运动，不改配色 / 排版 / 尺寸）
+   - 交互元素统一「悬停微浮 + 按下回弹 + 释放回位」
+   - 入场只动 opacity / transform，不触发布局
+   - 全部动效在 prefers-reduced-motion: reduce 下关闭
+   ============================================================ */
+:root {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-back: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --dur-press: 110ms;
+  --dur-hover: 190ms;
+  --dur-enter: 360ms;
+}
+
+/* ---------- 1. 可点元素：悬停抬起、按下回弹 ---------- */
+.btn-primary,
+.btn-line,
+.send,
+.icon-btn,
+.cap,
+.chip,
+.mini,
+.quick .q,
+.opt,
+.sitem,
+.banner .bclose,
+.suser .more {
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--dur-hover) var(--ease-back),
+    background-color var(--dur-hover) ease-out,
+    border-color var(--dur-hover) ease-out,
+    color var(--dur-hover) ease-out,
+    opacity var(--dur-hover) ease-out;
+}
+
+.btn-primary:hover:not(:disabled),
+.btn-line:hover:not(:disabled),
+.send:hover:not(:disabled),
+.cap:hover,
+.chip:hover,
+.quick .q:hover {
+  transform: translateY(-1px);
+}
+
+.icon-btn:hover {
+  transform: scale(1.08);
+}
+
+/* 按下时立刻压下去，比松开快，手感才「实」 */
+.btn-primary:active:not(:disabled),
+.btn-line:active:not(:disabled),
+.send:active:not(:disabled),
+.icon-btn:active,
+.cap:active,
+.chip:active,
+.mini:active,
+.quick .q:active,
+.sitem:active {
+  transform: translateY(1px) scale(0.975);
+  transition-duration: var(--dur-press);
+  transition-timing-function: ease-out;
+}
+
+.cap:active {
+  transform: translateY(0) scale(0.99);
+}
+
+.opt:hover:not(:disabled) {
+  transform: translateX(2px);
+}
+
+.opt:active:not(:disabled) {
+  transform: translateX(2px) scale(0.995);
+  transition-duration: var(--dur-press);
+}
+
+/* 侧栏：滑入一点，比整行变色更轻 */
+.sitem:hover {
+  transform: translateX(2px);
+}
+
+/* 禁用态不要跟着动 */
+.btn-primary:disabled,
+.btn-line:disabled,
+.opt:disabled {
+  transform: none;
+}
+
+/* ---------- 2. 键盘焦点：可见且带一点渐变 ---------- */
+button:focus-visible,
+a:focus-visible,
+.sitem:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  transition: outline-offset 140ms var(--ease-out);
+}
+
+/* ---------- 3. 入场：消息、页面、提示条 ---------- */
+@keyframes msgIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes pageIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes bannerIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes optIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.msg {
+  animation: msgIn var(--dur-enter) var(--ease-out) both;
+}
+
+/* 历史消息一起挂载时错峰出现，避免整屏同时跳 */
+.msg:nth-child(2) { animation-delay: 30ms; }
+.msg:nth-child(3) { animation-delay: 60ms; }
+.msg:nth-child(4) { animation-delay: 90ms; }
+.msg:nth-child(5) { animation-delay: 120ms; }
+.msg:nth-child(n + 6) { animation-delay: 150ms; }
+
+.page {
+  animation: pageIn 300ms var(--ease-out) both;
+}
+
+.banner {
+  animation: bannerIn 300ms var(--ease-out) both;
+}
+
+/* 题卡选项依次落位，答题时有节奏 */
+.quiz .opt {
+  animation: optIn 280ms var(--ease-out) both;
+}
+
+.quiz .opt:nth-child(2) { animation-delay: 40ms; }
+.quiz .opt:nth-child(3) { animation-delay: 80ms; }
+.quiz .opt:nth-child(4) { animation-delay: 120ms; }
+.quiz .opt:nth-child(5) { animation-delay: 160ms; }
+.quiz .opt:nth-child(n + 6) { animation-delay: 200ms; }
+
+/* ---------- 4. 输入框聚焦：边框过渡更顺滑 ---------- */
+.composer .box {
+  transition: border-color 180ms ease-out, box-shadow 220ms var(--ease-out);
+}
+
+.field input,
+.field select,
+.field textarea {
+  transition: border-color 160ms ease-out, box-shadow 200ms var(--ease-out);
+}
+
+/* ---------- 5. 表格行：悬停轻移，扫读更顺 ---------- */
+.tb tbody tr {
+  transition: background-color 140ms ease-out;
+}
+
+/* ---------- 6. 降级 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .btn-primary:hover:not(:disabled),
+  .btn-line:hover:not(:disabled),
+  .send:hover:not(:disabled),
+  .icon-btn:hover,
+  .cap:hover,
+  .chip:hover,
+  .quick .q:hover,
+  .sitem:hover,
+  .opt:hover:not(:disabled),
+  .btn-primary:active:not(:disabled),
+  .btn-line:active:not(:disabled),
+  .send:active:not(:disabled),
+  .icon-btn:active,
+  .cap:active,
+  .chip:active,
+  .mini:active,
+  .quick .q:active,
+  .sitem:active,
+  .opt:active:not(:disabled) {
+    transform: none;
   }
 }

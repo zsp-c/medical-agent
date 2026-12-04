@@ -167,14 +167,6 @@ export const api = {
       token,
       body: { quiz_ids: quizIds || null, subject: subject || null, limit },
     }),
-
-  // 随机组卷：直接从题库抽题，不依赖向量检索
-  practiceDrill: (token, { count = 5, subject } = {}) =>
-    request('/api/practice/drill', {
-      method: 'POST',
-      token,
-      body: { count, subject: subject || null },
-    }),
 };
 
 // SSE：POST /api/chat/stream，逐事件回调。

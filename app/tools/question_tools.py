@@ -26,6 +26,8 @@ def make_question_tools(service: QuestionService) -> List[LocalFunction]:
 
         适用场景：用户明确要求刷题/出题/「考考我」时找配套真题。
         讲解知识点时不要主动检索出题（用户没要求就别调用本工具）。
+        本工具只服务于“出题/刷题”：用户问检查、治疗、用药、症状、护理这类知识问题时，
+        不要调用——那类问题用图谱事实与自身医学知识回答。
         拿到题目后如需向用户提问，挑质量最高的一道交给 present_quiz 展示。
 
         Args:
@@ -46,7 +48,7 @@ def make_question_tools(service: QuestionService) -> List[LocalFunction]:
         source: str = "",
         answer: str = "",
     ) -> str:
-        """把一道题以互动题卡的形式展示给用户作答（选择题或问答题均可）。
+        """把一道题加入「互动答题卡」展示给用户作答（选择题或问答题均可）。
 
         题目可以取自 search_questions 的真题，也可以由你按讲过的知识点自行命题；
         题库里没有合适真题、或你想考的东西题库覆盖不到时，直接自拟即可。
@@ -55,8 +57,13 @@ def make_question_tools(service: QuestionService) -> List[LocalFunction]:
         不传 options 就是问答题（用户在题卡上写答案提交）。
         问答题要保证题目本身信息完整、答案能用一两句话讲清，不要出需要长篇论述的题。
 
-        纪律：一次只出一题；调用本工具后用一两句话过渡并结束本轮，不要自己公布答案；
-        用户作答后先判对错，再对照标准答案讲解。
+        **一组多题**：同一轮里连续调用本工具多次，就会合并成一张多题答题卡
+        （一次最多 5 道），用户答完所有题后一次性提交。用户说“出 3 道题 / 多出几道 /
+        来一组练习”时按数量调用；只说“出一道题/考考我”就只调用一次。
+        这些题可以同时包含选择题与问答题。
+
+        纪律：调用本工具后用一两句话过渡并结束本轮，不要自己公布答案；
+        用户提交作答后再逐题判对错、讲答案。
 
         Args:
             stem: 题干（取自检索结果时原样传入；自拟时自己写清题意）。
@@ -69,7 +76,7 @@ def make_question_tools(service: QuestionService) -> List[LocalFunction]:
                 自拟题可不传。该值只在服务端比对，不会展示给用户。
 
         Returns:
-            JSON 字符串：displayed=true 表示题卡已推送。
+            JSON 字符串：displayed=true 表示题卡已推送；group_size 是当前这组题的数量。
         """
         return _dumps(service.present_quiz(stem, options, subject, source, answer))
 
